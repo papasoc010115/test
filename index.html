@@ -4,7 +4,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<meta name="app-build" content="20261201-double-day-priority-v34">
+<meta name="app-build" content="20261201-match-day-actions-v35">
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
   <meta name="theme-color" content="#0b2d5c" />
@@ -400,6 +400,37 @@
   .match-double-day-status{width:auto;max-width:100%;white-space:normal;font-size:10px;padding:6px 8px}
   .match-day-heading .match-double-day-status{margin-top:2px}
 }
+
+/* Day-scoped schedule controls alongside the existing poster exporter. */
+.match-day-heading{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+.match-day-actions{display:inline-flex;align-items:center;gap:7px;justify-content:flex-end;flex-wrap:wrap;flex:none}
+.match-day-heading .match-day-actions .match-day-action{
+  min-height:35px;display:inline-flex;align-items:center;justify-content:center;
+  white-space:nowrap;font-size:11px;line-height:1.2;font-weight:850;
+  border-radius:9px;padding:9px 11px;transition:background-color .15s,border-color .15s,transform .15s
+}
+.match-day-action.match-day-reshuffle{background:#e6f1ff;border:1px solid #aac8e9;color:#104f8c}
+.match-day-action.match-day-reshuffle:hover:not(:disabled){background:#d5eaff;border-color:#6bade8}
+.match-day-action.match-day-delete{background:#fff0f0;border:1px solid #efb1b5;color:#b62534}
+.match-day-action.match-day-delete:hover:not(:disabled){background:#ffe2e5;border-color:#e38d94}
+.match-day-heading .match-day-actions .match-day-action:disabled{
+  cursor:not-allowed;opacity:.48;filter:grayscale(.45)
+}
+.match-day-heading .match-day-actions .match-day-action:focus-visible{
+  outline:2px solid #135fa5;outline-offset:2px
+}
+.match-day-heading .match-day-actions+.match-poster-btn{margin-left:0}
+.public-mode .match-day-actions{display:none!important}
+@media(max-width:1180px){
+  .match-day-heading .match-day-actions{order:5;width:100%;justify-content:flex-start;margin-left:0}
+  .match-day-heading .match-poster-btn{order:6}
+}
+@media(max-width:640px){
+  .match-day-heading .match-day-actions{gap:6px}
+  .match-day-heading .match-day-actions .match-day-action{flex:1;min-width:130px;font-size:10px;padding:8px}
+  .match-day-heading .match-poster-btn{margin-left:0!important}
+}
+
 </style>
 </head>
 <body>
@@ -775,6 +806,41 @@ function matchDayDoubleScheduleSummary(date){
   return '<span class="match-double-day-status '+(notMet.length?'is-unmet':'is-met')+'"'
     +' title="'+esc(tooltip)+'" aria-label="'+esc(text+'. '+tooltip)+'">'+esc(text)+'</span>';
 }
+
+function matchDayAdminActions(date,filter){
+  if(!isAdmin()||!['UPCOMING','ALL'].includes(filter))return '';
+  const allDay=matches.filter(m=>m.scheduled_date===date);
+  if(!allDay.length)return '';
+  const dow=new Date(date+'T12:00:00Z').getUTCDay();
+  const mode=dow===4?'thursday':dow===5?'friday':null;
+  const validDate=/^\d{4}-\d{2}-\d{2}$/.test(date);
+  const oldDate=date<=competitionManilaDate()
+    ||!!(competition?.schedule_closed_through&&date<=competition.schedule_closed_through);
+  const protectedDay=allDay.some(m=>!['DRAFT','READY_TO_PLAY','PLAYER_REPLACEMENT_REQUIRED'].includes(m.status));
+  const locked=matchesLocked();
+  const permitted=validDate&&!oldDate&&!protectedDay&&!locked&&!weekGenerationBusy;
+  const reshuffleAllowed=permitted&&!!mode&&!validCompetitionSelection(mode,date).error;
+  const reason=weekGenerationBusy?'Another schedule operation is in progress.'
+    :locked?'Unlock Matches before changing a day.'
+    :oldDate?'Past or closed match days are protected.'
+    :protectedDay?'A completed, live, cancelled or protected match blocks changes to this entire day.'
+    :'Changes apply only to '+matchDayLabel(date)+'.';
+  const dateAttr=esc(date);
+  const deleteButton='<button type="button" class="btn match-day-action match-day-delete"'
+    +' data-day-date="'+dateAttr+'" onclick="deleteMatchesForDay(this.dataset.dayDate)"'
+    +' aria-label="Delete all unplayed matches for '+esc(matchDayLabel(date))+'"'
+    +' title="'+esc(reason)+'"'+(permitted?'':' disabled')+'>'
+    +'🗑 Delete Day Matches</button>';
+  const reshuffleButton=mode
+    ?'<button type="button" class="btn match-day-action match-day-reshuffle"'
+      +' data-day-date="'+dateAttr+'" onclick="reshuffleMatchDay(this.dataset.dayDate)"'
+      +' aria-label="Reshuffle only '+esc(matchDayLabel(date))+'"'
+      +' title="'+esc(reason)+'"'+(reshuffleAllowed?'':' disabled')+'>'
+      +'⟳ Reshuffle This Day</button>'
+    :'';
+  return '<span class="match-day-actions admin-only">'+reshuffleButton+deleteButton+'</span>';
+}
+
 function renderMatches(){
   const admin=isAdmin();
   const filterSelect=document.getElementById('matchFilter');
@@ -837,7 +903,9 @@ function renderMatches(){
     return '<section class="match-day-group" aria-label="'+esc(label)+' Matches">'
       +'<h3 class="match-day-heading"><span class="match-day-heading-icon" aria-hidden="true">▦</span>'
       +'<span class="match-day-heading-text">'+esc(label)+' Matches</span>'
-      +matchDayDoubleScheduleSummary(date)+posterButton+'</h3>'
+      +matchDayDoubleScheduleSummary(date)
+      +matchDayAdminActions(date,filter)
+      +posterButton+'</h3>'
       +'<div class="matches-grid">'+items.map(matchCard).join('')+'</div></section>';
   }).join('');
 }
@@ -1161,6 +1229,111 @@ async function runWeekGeneration(action){
   }catch(e){toast('Selected-date generation failed: '+(e?.message||e),true)}
   finally{weekGenerationBusy=false;renderMatchLockState()}
 }
+
+/* Scope operations to the calendar date on the clicked heading.
+   Do not borrow or mutate the global Thursday/Friday date selector. */
+function checkedMatchDayOperation(date,forReshuffle){
+  if(!competition||!requireMatchesUnlocked())return null;
+  if(weekGenerationBusy){toast('A match-day operation is already in progress.',true);return null;}
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(date||'')){
+    toast('Invalid match-day date.',true);return null;
+  }
+  const scheduledDate=new Date(date+'T12:00:00Z');
+  if(!Number.isFinite(scheduledDate.getTime())||scheduledDate.toISOString().slice(0,10)!==date){
+    toast('Invalid match-day date.',true);return null;
+  }
+  if(date<=competitionManilaDate()||
+     (competition.schedule_closed_through&&date<=competition.schedule_closed_through)){
+    toast('Past and closed match dates cannot be changed.',true);return null;
+  }
+  const all=matches.filter(m=>m.scheduled_date===date);
+  if(!all.length){toast('No matches exist on this date.',true);return null;}
+  if(all.some(m=>!['DRAFT','READY_TO_PLAY','PLAYER_REPLACEMENT_REQUIRED'].includes(m.status))){
+    toast('This day contains completed, live, cancelled or protected matches. No changes allowed.',true);
+    return null;
+  }
+  const weekday=scheduledDate.getUTCDay();
+  const mode=weekday===4?'thursday':weekday===5?'friday':null;
+  if(forReshuffle){
+    if(!mode){toast('Day reshuffle supports Thursday and Friday only.',true);return null;}
+    const selection=validCompetitionSelection(mode,date);
+    if(selection.error){toast(selection.error,true);return null;}
+  }
+  return {date,mode,fixtures:all,label:matchDayLabel(date)};
+}
+
+async function reshuffleMatchDay(date){
+  const operation=checkedMatchDayOperation(date,true);
+  if(!operation)return;
+  if(!confirm('RESHUFFLE ONLY '+operation.label+'?\n\n'
+    +'This will REPLACE all '+operation.fixtures.length+' unplayed matches on this date with 4 newly generated matches.\n'
+    +'Match numbers and player combinations for this date may change.\n\n'
+    +'Matches on every other date, including the other competition day, will NOT be changed.\n'
+    +'Completed, live, cancelled and protected matches cannot be reshuffled.\n\n'
+    +'Proceed?'))return;
+  weekGenerationBusy=true;renderMatchLockState();renderMatches();
+  try{
+    const {data,error}=await sb.rpc('generate_competition_week_on_date',{
+      p_competition_id:competition.id,
+      p_days:operation.mode,
+      p_selected_date:operation.date
+    });
+    if(error)throw error;
+    if(!data?.ok||!data?.complete||Number(data.generated)!==4||
+       !Array.isArray(data.dates)||data.dates.length!==1||data.dates[0]!==operation.date){
+      throw new Error('The database did not confirm a complete single-day schedule.');
+    }
+    await loadAll();
+    const misses=(Array.isArray(data.two_game_requests)?data.two_game_requests:[])
+      .filter(p=>Number(p.scheduled)<2);
+    if(misses.length){
+      toast(operation.label+' reshuffled, but these two-game preferences need review: '
+        +misses.map(p=>String(p.player)+' '+Number(p.scheduled)+'/2').join(', '),true);
+    }else{
+      toast(operation.label+' reshuffled successfully. Only this date was changed.');
+    }
+  }catch(e){
+    toast('Single-day reshuffle failed; existing schedule retained: '+(e?.message||e),true);
+  }finally{
+    weekGenerationBusy=false;renderMatchLockState();renderMatches();
+  }
+}
+
+async function deleteMatchesForDay(date){
+  const operation=checkedMatchDayOperation(date,false);
+  if(!operation)return;
+  const phrase='DELETE '+operation.date;
+  if(!confirm('DELETE ALL MATCHES FOR '+operation.label+'?\n\n'
+    +'This will permanently delete '+operation.fixtures.length+' unplayed match(es) on THIS DATE ONLY.\n'
+    +'Player lineups, associated match records and upcoming pair assignments for those matches will be deleted.\n'
+    +'Other dates, completed scores and historical rankings will remain unchanged.\n\n'
+    +'You will be asked to type a second confirmation.'))return;
+  const typed=prompt('CONFIRM PERMANENT MATCH-DAY DELETION\n\n'
+    +operation.label+'\n'+operation.fixtures.length+' match(es)\n\n'
+    +'Type "'+phrase+'" exactly to confirm:', '');
+  if(typed===null)return;
+  if(typed.trim()!==phrase){
+    toast('Deletion cancelled. The confirmation text did not match.',true);return;
+  }
+  weekGenerationBusy=true;renderMatchLockState();renderMatches();
+  try{
+    const {data,error}=await sb.rpc('delete_competition_matches_on_date',{
+      p_competition_id:competition.id,
+      p_selected_date:operation.date
+    });
+    if(error)throw error;
+    if(!data?.ok||data.date!==operation.date||Number(data.deleted)<1){
+      throw new Error('Database did not confirm date-scoped deletion.');
+    }
+    await loadAll();
+    toast(Number(data.deleted)+' match(es) deleted for '+operation.label+'. All other dates were preserved.');
+  }catch(e){
+    toast('Match-day deletion failed; no other dates were changed: '+(e?.message||e),true);
+  }finally{
+    weekGenerationBusy=false;renderMatchLockState();renderMatches();
+  }
+}
+
 async function reshuffleUpcoming(){return runWeekGeneration('Reshuffle')}
 function openManualMatch(){if(!requireMatchesUnlocked())return;document.getElementById('manualDate').value=new Date().toISOString().slice(0,10);['ma1','ma2','mb1','mb2'].forEach(id=>initChoice(id,'Search player'));document.getElementById('manualModal').classList.add('show')}
 async function saveManualMatch(){if(!requireMatchesUnlocked())return;const{error}=await sb.rpc('create_manual_match',{p_competition_id:competition.id,p_scheduled_date:document.getElementById('manualDate').value,p_team_a1:document.getElementById('ma1').value,p_team_a2:document.getElementById('ma2').value,p_team_b1:document.getElementById('mb1').value,p_team_b2:document.getElementById('mb2').value});if(error)return toast(error.message,true);closeModal('manualModal');toast('Manual match created.');await loadAll()}
@@ -1174,7 +1347,7 @@ sb.auth.getSession().then(({data})=>{session=data.session;applyAuth();loadAll().
 <script src="/rankings-experience.js?v=20261112-ranking-exclusion-v1"></script>
 <script>
 (function(){
-  const CURRENT_BUILD='20261201-double-day-priority-v34';
+  const CURRENT_BUILD='20261201-match-day-actions-v35';
   async function checkForNewBuild(){
     try{
       const r=await fetch('/index.html?buildcheck='+Date.now(),{cache:'no-store'});
