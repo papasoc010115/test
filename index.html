@@ -4,7 +4,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<meta name="app-build" content="20261120-participant-status-dashboard-v33">
+<meta name="app-build" content="20261201-double-day-priority-v34">
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
   <meta name="theme-color" content="#0b2d5c" />
@@ -382,6 +382,24 @@
 }
 @media(prefers-reduced-motion:reduce){.participant-summary-card{transition:none}.participant-summary-card:hover{transform:none}}
 
+
+/* Admin: persistent verification for opted-in two-match competition days. */
+.match-double-day-status{
+  display:inline-flex;align-items:center;gap:5px;flex:none;
+  padding:7px 10px;border-radius:999px;border:1px solid;
+  font-size:11px;font-weight:900;line-height:1.25;white-space:nowrap;
+  letter-spacing:.01em;font-variant-numeric:tabular-nums
+}
+.match-double-day-status.is-met{
+  background:#e5f7ec;border-color:#9dddbd;color:#116d44
+}
+.match-double-day-status.is-unmet{
+  background:#fff0e9;border-color:#f8b99b;color:#a63823
+}
+@media(max-width:650px){
+  .match-double-day-status{width:auto;max-width:100%;white-space:normal;font-size:10px;padding:6px 8px}
+  .match-day-heading .match-double-day-status{margin-top:2px}
+}
 </style>
 </head>
 <body>
@@ -732,6 +750,31 @@ function matchDayLabel(date){
   });
   return weekday+' - '+fullDate;
 }
+function matchDayDoubleScheduleSummary(date){
+  if(!isAdmin())return '';
+  const day=new Date(date+'T12:00:00Z').getUTCDay();
+  if(day!==4&&day!==5)return '';
+  const requested=participants.filter(p=>p.active&&p.can_play_next_match!==false
+    &&(day===4?p.double_games_thursday===true:p.double_games_friday===true));
+  if(!requested.length)return '';
+  const scheduled=matches.filter(m=>m.scheduled_date===date&&m.status!=='CANCELLED');
+  const counts=new Map();
+  scheduled.forEach(m=>{
+    matchPlayers.filter(mp=>mp.match_id===m.id).forEach(mp=>{
+      counts.set(mp.actual_player_id,(counts.get(mp.actual_player_id)||0)+1);
+    });
+  });
+  const notMet=requested.filter(p=>(counts.get(p.id)||0)<2);
+  const passed=requested.length-notMet.length;
+  const text=notMet.length
+    ?'⚠ 2-game requests: '+passed+'/'+requested.length+' met'
+    :'✓ 2-game requests: '+passed+'/'+requested.length+' met';
+  const tooltip=notMet.length
+    ?notMet.map(p=>p.display_name+': '+(counts.get(p.id)||0)+'/2 scheduled').join(' • ')
+    :requested.map(p=>p.display_name+': 2/2 scheduled').join(' • ');
+  return '<span class="match-double-day-status '+(notMet.length?'is-unmet':'is-met')+'"'
+    +' title="'+esc(tooltip)+'" aria-label="'+esc(text+'. '+tooltip)+'">'+esc(text)+'</span>';
+}
 function renderMatches(){
   const admin=isAdmin();
   const filterSelect=document.getElementById('matchFilter');
@@ -793,7 +836,8 @@ function renderMatches(){
     const posterButton=canPoster?'<button type="button" class="btn match-poster-btn admin-only" data-poster-date="'+esc(date)+'" onclick="openMatchDayPoster(this.dataset.posterDate)" title="Create a downloadable poster of all non-cancelled matches on this day"><span aria-hidden="true">▧</span> Generate Poster</button>':'';
     return '<section class="match-day-group" aria-label="'+esc(label)+' Matches">'
       +'<h3 class="match-day-heading"><span class="match-day-heading-icon" aria-hidden="true">▦</span>'
-      +'<span class="match-day-heading-text">'+esc(label)+' Matches</span>'+posterButton+'</h3>'
+      +'<span class="match-day-heading-text">'+esc(label)+' Matches</span>'
+      +matchDayDoubleScheduleSummary(date)+posterButton+'</h3>'
       +'<div class="matches-grid">'+items.map(matchCard).join('')+'</div></section>';
   }).join('');
 }
@@ -1101,7 +1145,18 @@ async function runWeekGeneration(action){
     });
     if(error)throw error;
     if(!data?.complete||Number(data.generated)!==count)throw new Error('The complete selected-date schedule could not be confirmed.');
-    toast(count+' matches generated for '+dates+'. '+(mode==='both'?'Fair matchmaking rules applied.':'Lowest-played priority and fair matchmaking applied.'));
+    const requests=Array.isArray(data?.two_game_requests)?data.two_game_requests:[];
+    const missed=requests.filter(item=>Number(item.scheduled)<2);
+    if(missed.length){
+      const details=missed.map(item=>String(item.player)+': '+Number(item.scheduled)+'/2').join(', ');
+      toast(count+' matches generated, but some 2-game requests need review: '+details
+        +'. Rest, team balance, partner restrictions, and eligibility remain enforced.',true);
+    }else{
+      toast(count+' matches generated for '+dates+'. '
+        +(requests.length?('All '+requests.length+' eligible 2-game request(s) met. ')
+          :'')
+        +(mode==='both'?'Fair matchmaking rules applied.':'Lowest-played priority and fair matchmaking applied.'));
+    }
     await loadAll();
   }catch(e){toast('Selected-date generation failed: '+(e?.message||e),true)}
   finally{weekGenerationBusy=false;renderMatchLockState()}
@@ -1119,7 +1174,7 @@ sb.auth.getSession().then(({data})=>{session=data.session;applyAuth();loadAll().
 <script src="/rankings-experience.js?v=20261112-ranking-exclusion-v1"></script>
 <script>
 (function(){
-  const CURRENT_BUILD='20261120-participant-status-dashboard-v33';
+  const CURRENT_BUILD='20261201-double-day-priority-v34';
   async function checkForNewBuild(){
     try{
       const r=await fetch('/index.html?buildcheck='+Date.now(),{cache:'no-store'});
