@@ -4,8 +4,9 @@ WORKDIR /app
 RUN useradd --create-home --uid 10001 appuser
 COPY code.zip /tmp/code.zip
 RUN python -m zipfile -e /tmp/code.zip /app && rm /tmp/code.zip
-# Render-generated secrets can be arbitrary random text; derive a valid Fernet key at runtime.
-RUN sed -i "s|self.cipher=Fernet(key.encode())|self.cipher=Fernet(__import__('base64').urlsafe_b64encode(__import__('hashlib').sha256(key.encode()).digest()))|" telegram_listener.py
+# Apply the isolated modern UI layer over the existing backend without changing business logic.
+COPY ui-v3.patch.zip /tmp/ui-v3.patch.zip
+RUN python -m zipfile -e /tmp/ui-v3.patch.zip /app && rm /tmp/ui-v3.patch.zip
 RUN pip install --no-cache-dir -r requirements.txt
 USER appuser
 EXPOSE 10000
