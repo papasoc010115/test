@@ -6,6 +6,18 @@ const allowed=new Set(['creator.follow.created','creator.subscription.activated'
 const rnd=()=>crypto.randomBytes(32).toString('base64url');
 const hash=x=>crypto.createHash('sha256').update(x).digest();
 const equal=(a,b)=>crypto.timingSafeEqual(hash(a),hash(b));
+const csrfKey=crypto.randomBytes(32);
+function formToken(path,now=Date.now()){
+ const expiry=String(now+15*60*1000);
+ return expiry+'.'+crypto.createHmac('sha256',csrfKey).update(path+'|'+expiry).digest('hex');
+}
+function validFormToken(path,token,now=Date.now()){
+ if(typeof token!=='string'||!/^\d{13}\.[a-f0-9]{64}$/.test(token))return false;
+ const [expiry,mac]=token.split('.');
+ if(Number(expiry)<now||Number(expiry)>now+15*60*1000)return false;
+ return equal(mac,crypto.createHmac('sha256',csrfKey).update(path+'|'+expiry).digest('hex'));
+}
+function validFormOrigin(origin,base){return origin===base||origin==='null'||origin===undefined;}
 function verify(body,header,secret,now=Math.floor(Date.now()/1000)){
  if(!secret||typeof header!=='string')return false;
  let t, key, macs=[];
@@ -23,7 +35,17 @@ function target(){try{const u=new URL(env.PABBLY_WEBHOOK_URL);if(u.protocol==='h
 function selftest(){
  const b=Buffer.from('{"id":"test","type":"creator.follow.created","data":{"name":"private","id":"TEST-123"}}');
  const t=1700000000,s='fixture-only',h=signed(b,s,t);
- assert(verify(b,h,s,t));assert(!verify(b,h,'wrong',t));assert(!verify(Buffer.concat([b,Buffer.from(' ')]),h,s,t));assert(!verify(b,h,s,t+301));assert(!verify(b,'',s,t));assert(verify(b,'t='+t+',v0='+'0'.repeat(64)+','+h.split('v0=')[1],s,t));assert(!verify(b,h+',t='+t,s,t));assert.deepEqual(summary(JSON.parse(b)),{event_type:'creator.follow.created',count:1,synthetic:true});assert.equal(summary({type:'unknown',id:'x'}),null);console.log('9 self-tests passed: signature, rotation, replay, tamper, sanitization');
+ assert(verify(b,h,s,t));assert(!verify(b,h,'wrong',t));assert(!verify(Buffer.concat([b,Buffer.from(' ')]),h,s,t));assert(!verify(b,h,s,t+301));assert(!verify(b,'',s,t));assert(verify(b,'t='+t+',v0='+'0'.repeat(64)+','+h.split('v0=')[1],s,t));assert(!verify(b,h+',t='+t,s,t));assert.deepEqual(summary(JSON.parse(b)),{event_type:'creator.follow.created',count:1,synthetic:true});assert.equal(summary({type:'unknown',id:'x'}),null);const now=1700000000000,ft=formToken('/oauth/connect',now);
+ assert(validFormToken('/oauth/connect',ft,now));
+ assert(!validFormToken('/test/pabbly',ft,now));
+ assert(!validFormToken('/oauth/connect',ft,now+901000));
+ assert(!validFormToken('/oauth/connect','',now));
+ assert(!validFormToken('/oauth/connect',ft.slice(0,-1)+'z',now));
+ assert(validFormOrigin('null','https://example.com'));
+ assert(validFormOrigin(undefined,'https://example.com'));
+ assert(validFormOrigin('https://example.com','https://example.com'));
+ assert(!validFormOrigin('https://foreign.example','https://example.com'));
+ console.log('18 self-tests passed: webhook signatures, sanitization, CSRF tokens, form origin');
 }
 if(process.argv.includes('--self-test')){selftest();process.exit(0);}
 selftest();
@@ -42,10 +64,10 @@ function admin(req,res){if(!env.ADMIN_PASSWORD||env.ADMIN_PASSWORD.length<20){se
 async function read(req){let n=0,chunks=[];for await(const c of req){n+=c.length;if(n>1024*1024)throw Error('size');chunks.push(c);}return Buffer.concat(chunks);}
 async function forward(payload){const u=target();if(!u)throw Error('unconfigured');const r=await fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload),redirect:'error',signal:AbortSignal.timeout(8000)});await r.body?.cancel();if(!r.ok)throw Error('downstream');}
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-function page(res){const ready=Boolean(env.FANVUE_WEBHOOK_SECRET),pab=Boolean(target()),live=env.ENABLE_LIVE_FORWARDING==='true';
+function page(res){const hidden=path=>'<input type="hidden" name="csrf" value="'+formToken(path)+'">';const ready=Boolean(env.FANVUE_WEBHOOK_SECRET),pab=Boolean(target()),live=env.ENABLE_LIVE_FORWARDING==='true';
  const items=[['Signing secret',ready?'Configured':'Missing'],['Pabbly HTTPS endpoint',pab?'Configured':'Missing'],['OAuth credentials',oauthReady()?'Configured':'Missing'],['OAuth consent',consent],['Live forwarding',live?'Enabled':'Disabled (safe default)'],['Pabbly synthetic test',lastTest]];
- const html='<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Webhook Bridge</title><style>body{margin:0;background:#f4f6fa;font:16px system-ui;color:#14213a}main{max-width:950px;margin:48px auto;padding:0 20px}h1{font-size:32px;margin-bottom:5px}p{color:#526179;line-height:1.6}.card{background:white;border:1px solid #dce3ee;border-radius:16px;padding:24px;margin:18px 0}dl{display:grid;grid-template-columns:1fr 1fr;gap:12px}dt,dd{margin:0}dd{font-weight:600;overflow-wrap:anywhere}code{display:block;background:#eef2f8;padding:12px;border-radius:8px;overflow-wrap:anywhere}button{border:0;background:#2546b9;color:white;font-weight:600;padding:12px 18px;border-radius:9px;cursor:pointer;margin:6px 8px 6px 0}table{width:100%;text-align:left;border-collapse:collapse}td,th{padding:9px;border-bottom:1px solid #e4e9f2;overflow-wrap:anywhere}small{color:#536179}</style><main><h1>Fanvue Webhook Bridge</h1><p>Private integration · verified event summaries · no fan identities or messages stored.</p><section class="card"><h2>Connection status</h2><dl>'+items.map(([k,v])=>'<dt>'+esc(k)+'</dt><dd>'+esc(v)+'</dd>').join('')+'</dl><form method="post" action="/oauth/connect"><button>Connect with Fanvue</button></form><form method="post" action="/test/pabbly"><button>Send synthetic Pabbly test</button></form><p>Refresh this page after an event. Counters reset on restart.</p></section><section class="card"><h2>Endpoint configuration</h2><p>OAuth redirect URI</p><code>'+esc(callback)+'</code><p>Webhook destination</p><code>'+esc(base+'/webhooks/fanvue')+'</code><p>Set credentials in Render Environment, never here or in GitHub. Keep live forwarding disabled until the synthetic test passes and your reporting use is approved.</p></section><section class="card"><h2>Session metrics</h2><dl>'+Object.entries(counters).map(([k,v])=>'<dt>'+esc(k)+'</dt><dd>'+v+'</dd>').join('')+'</dl><h3>Recent delivery results</h3><table><thead><tr><th>UTC time</th><th>Result</th><th>Event</th></tr></thead><tbody>'+recent.map(x=>'<tr><td>'+esc(x.time)+'</td><td>'+esc(x.status)+'</td><td>'+esc(x.type)+'</td></tr>').join('')+'</tbody></table><p><small>In-memory duplicate protection only; use a persistent store before production. No API tokens retained. No direct advertising integrations.</small></p></section></main></html>';
- res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",'Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff'});res.end(html);}
+ const html='<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Webhook Bridge</title><style>body{margin:0;background:#f4f6fa;font:16px system-ui;color:#14213a}main{max-width:950px;margin:48px auto;padding:0 20px}h1{font-size:32px;margin-bottom:5px}p{color:#526179;line-height:1.6}.card{background:white;border:1px solid #dce3ee;border-radius:16px;padding:24px;margin:18px 0}dl{display:grid;grid-template-columns:1fr 1fr;gap:12px}dt,dd{margin:0}dd{font-weight:600;overflow-wrap:anywhere}code{display:block;background:#eef2f8;padding:12px;border-radius:8px;overflow-wrap:anywhere}button{border:0;background:#2546b9;color:white;font-weight:600;padding:12px 18px;border-radius:9px;cursor:pointer;margin:6px 8px 6px 0}table{width:100%;text-align:left;border-collapse:collapse}td,th{padding:9px;border-bottom:1px solid #e4e9f2;overflow-wrap:anywhere}small{color:#536179}</style><main><h1>Fanvue Webhook Bridge</h1><p>Private integration · verified event summaries · no fan identities or messages stored.</p><section class="card"><h2>Connection status</h2><dl>'+items.map(([k,v])=>'<dt>'+esc(k)+'</dt><dd>'+esc(v)+'</dd>').join('')+'</dl><form method="post" action="/oauth/connect">'+hidden('/oauth/connect')+'<button>Connect with Fanvue</button></form><form method="post" action="/test/pabbly">'+hidden('/test/pabbly')+'<button>Send synthetic Pabbly test</button></form><p>Refresh this page after an event. Counters reset on restart.</p></section><section class="card"><h2>Endpoint configuration</h2><p>OAuth redirect URI</p><code>'+esc(callback)+'</code><p>Webhook destination</p><code>'+esc(base+'/webhooks/fanvue')+'</code><p>Set credentials in Render Environment, never here or in GitHub. Keep live forwarding disabled until the synthetic test passes and your reporting use is approved.</p></section><section class="card"><h2>Session metrics</h2><dl>'+Object.entries(counters).map(([k,v])=>'<dt>'+esc(k)+'</dt><dd>'+v+'</dd>').join('')+'</dl><h3>Recent delivery results</h3><table><thead><tr><th>UTC time</th><th>Result</th><th>Event</th></tr></thead><tbody>'+recent.map(x=>'<tr><td>'+esc(x.time)+'</td><td>'+esc(x.status)+'</td><td>'+esc(x.type)+'</td></tr>').join('')+'</tbody></table><p><small>In-memory duplicate protection only; use a persistent store before production. No API tokens retained. No direct advertising integrations.</small></p></section></main></html>';
+ res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; form-action 'self' https://auth.fanvue.com; frame-ancestors 'none'; base-uri 'none'",'Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff'});res.end(html);}
 const server=http.createServer(async(req,res)=>{
  try{const u=new URL(req.url,'http://local');const p=u.pathname;
  if(p==='/health'&&req.method==='GET')return send(res,200,{status:'ok',self_tests:'passed'});
@@ -76,7 +98,12 @@ const server=http.createServer(async(req,res)=>{
  }
  if(!['/','/oauth/connect','/test/pabbly'].includes(p))return send(res,404,{error:'not_found'});
  if(!admin(req,res))return;
- if(req.method==='POST'&&req.headers.origin!==base)return send(res,403,{error:'origin_mismatch'});
+ if(req.method==='POST'){
+  if(!validFormOrigin(req.headers.origin,base))return send(res,403,{error:'origin_mismatch'});
+  if(!String(req.headers['content-type']||'').startsWith('application/x-www-form-urlencoded'))return send(res,415,{error:'invalid_form_type'});
+  let data;try{data=new URLSearchParams((await read(req)).toString('utf8'));}catch{return send(res,413,{error:'too_large'});}
+  if(!validFormToken(p,data.get('csrf')))return send(res,403,{error:'invalid_form_token',message:'Return to the dashboard, refresh it and try again.'});
+ }
  if(p==='/'&&req.method==='GET')return page(res);
  if(p==='/oauth/connect'&&req.method==='POST'){
   if(!oauthReady())return send(res,503,{error:'oauth_not_configured'});
