@@ -45,10 +45,16 @@ function selftest(){
  assert(validFormOrigin(undefined,'https://example.com'));
  assert(validFormOrigin('https://example.com','https://example.com'));
  assert(!validFormOrigin('https://foreign.example','https://example.com'));
- console.log('18 self-tests passed: webhook signatures, sanitization, CSRF tokens, form origin');
+ const launch=oauthLaunch(new URL('https://auth.fanvue.com/oauth2/auth?state=fixture&client_id=test'),'fixture','testNonce');
+ assert(launch.headers['Content-Security-Policy'].includes("script-src 'nonce-testNonce'"));
+ assert(launch.headers['Content-Security-Policy'].includes("form-action 'none'"));
+ assert(launch.headers['Set-Cookie'].includes('HttpOnly; SameSite=Lax'));
+ assert(launch.html.includes('window.location.replace'));
+ assert(launch.html.includes('state=fixture&amp;client_id=test'));
+ assert.throws(()=>oauthLaunch(new URL('https://example.com/oauth2/auth'),'fixture'));
+ console.log('24 self-tests passed: webhook signatures, sanitization, CSRF, OAuth navigation');
 }
-if(process.argv.includes('--self-test')){selftest();process.exit(0);}
-selftest();
+
 const counters={verified:0,rejected:0,forwarded:0,duplicates:0,failed:0,ignored:0};
 const recent=[],seen=new Map(),pending=new Set(),states=new Map();
 let consent='Not checked since start',lastTest='Not run';
@@ -64,10 +70,18 @@ function admin(req,res){if(!env.ADMIN_PASSWORD||env.ADMIN_PASSWORD.length<20){se
 async function read(req){let n=0,chunks=[];for await(const c of req){n+=c.length;if(n>1024*1024)throw Error('size');chunks.push(c);}return Buffer.concat(chunks);}
 async function forward(payload){const u=target();if(!u)throw Error('unconfigured');const r=await fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload),redirect:'error',signal:AbortSignal.timeout(8000)});await r.body?.cancel();if(!r.ok)throw Error('downstream');}
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+function oauthLaunch(auth,state,nonce=rnd()){
+ if(auth.origin!=='https://auth.fanvue.com'||auth.pathname!=='/oauth2/auth')throw Error('invalid_oauth_destination');
+ const policy="default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-"+nonce+"'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'";
+ const html='<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Connect with Fanvue</title><style>body{margin:0;background:#f4f6fa;color:#14213a;font:16px system-ui}main{max-width:480px;margin:12vh auto;padding:28px;background:white;border:1px solid #dce3ee;border-radius:16px}a{display:inline-block;background:#2546b9;color:white;text-decoration:none;padding:14px 20px;border-radius:9px;font-weight:600}p{line-height:1.6}</style><main><h1>Connect with Fanvue</h1><p>Opening the official Fanvue authorization page. If it does not open automatically, use the button below.</p><a id="continue" href="'+esc(auth.toString())+'" rel="noreferrer">Continue to Fanvue</a><p><a href="/">Back to dashboard</a></p></main><script nonce="'+nonce+'">window.location.replace(document.getElementById("continue").href);</script></html>';
+ return {headers:{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','Content-Security-Policy':policy,'Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff','Set-Cookie':'fv_state='+state+'; Max-Age=600; Path=/oauth/callback; Secure; HttpOnly; SameSite=Lax'},html};
+}
 function page(res){const hidden=path=>'<input type="hidden" name="csrf" value="'+formToken(path)+'">';const ready=Boolean(env.FANVUE_WEBHOOK_SECRET),pab=Boolean(target()),live=env.ENABLE_LIVE_FORWARDING==='true';
  const items=[['Signing secret',ready?'Configured':'Missing'],['Pabbly HTTPS endpoint',pab?'Configured':'Missing'],['OAuth credentials',oauthReady()?'Configured':'Missing'],['OAuth consent',consent],['Live forwarding',live?'Enabled':'Disabled (safe default)'],['Pabbly synthetic test',lastTest]];
  const html='<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Webhook Bridge</title><style>body{margin:0;background:#f4f6fa;font:16px system-ui;color:#14213a}main{max-width:950px;margin:48px auto;padding:0 20px}h1{font-size:32px;margin-bottom:5px}p{color:#526179;line-height:1.6}.card{background:white;border:1px solid #dce3ee;border-radius:16px;padding:24px;margin:18px 0}dl{display:grid;grid-template-columns:1fr 1fr;gap:12px}dt,dd{margin:0}dd{font-weight:600;overflow-wrap:anywhere}code{display:block;background:#eef2f8;padding:12px;border-radius:8px;overflow-wrap:anywhere}button{border:0;background:#2546b9;color:white;font-weight:600;padding:12px 18px;border-radius:9px;cursor:pointer;margin:6px 8px 6px 0}table{width:100%;text-align:left;border-collapse:collapse}td,th{padding:9px;border-bottom:1px solid #e4e9f2;overflow-wrap:anywhere}small{color:#536179}</style><main><h1>Fanvue Webhook Bridge</h1><p>Private integration · verified event summaries · no fan identities or messages stored.</p><section class="card"><h2>Connection status</h2><dl>'+items.map(([k,v])=>'<dt>'+esc(k)+'</dt><dd>'+esc(v)+'</dd>').join('')+'</dl><form method="post" action="/oauth/connect">'+hidden('/oauth/connect')+'<button>Connect with Fanvue</button></form><form method="post" action="/test/pabbly">'+hidden('/test/pabbly')+'<button>Send synthetic Pabbly test</button></form><p>Refresh this page after an event. Counters reset on restart.</p></section><section class="card"><h2>Endpoint configuration</h2><p>OAuth redirect URI</p><code>'+esc(callback)+'</code><p>Webhook destination</p><code>'+esc(base+'/webhooks/fanvue')+'</code><p>Set credentials in Render Environment, never here or in GitHub. Keep live forwarding disabled until the synthetic test passes and your reporting use is approved.</p></section><section class="card"><h2>Session metrics</h2><dl>'+Object.entries(counters).map(([k,v])=>'<dt>'+esc(k)+'</dt><dd>'+v+'</dd>').join('')+'</dl><h3>Recent delivery results</h3><table><thead><tr><th>UTC time</th><th>Result</th><th>Event</th></tr></thead><tbody>'+recent.map(x=>'<tr><td>'+esc(x.time)+'</td><td>'+esc(x.status)+'</td><td>'+esc(x.type)+'</td></tr>').join('')+'</tbody></table><p><small>In-memory duplicate protection only; use a persistent store before production. No API tokens retained. No direct advertising integrations.</small></p></section></main></html>';
- res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; form-action 'self' https://auth.fanvue.com; frame-ancestors 'none'; base-uri 'none'",'Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff'});res.end(html);}
+ res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",'Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff'});res.end(html);}
+if(process.argv.includes('--self-test')){selftest();process.exit(0);}
+selftest();
 const server=http.createServer(async(req,res)=>{
  try{const u=new URL(req.url,'http://local');const p=u.pathname;
  if(p==='/health'&&req.method==='GET')return send(res,200,{status:'ok',self_tests:'passed'});
@@ -110,7 +124,7 @@ const server=http.createServer(async(req,res)=>{
   if(states.size>=100)return send(res,429,{error:'too_many_attempts'});
   const state=rnd(),verifier=rnd();states.set(state,{verifier,expires:Date.now()+600000});
   const auth=new URL('https://auth.fanvue.com/oauth2/auth');auth.search=new URLSearchParams({client_id:env.FANVUE_CLIENT_ID,redirect_uri:callback,response_type:'code',scope:'openid offline_access offline read:self read:creator'+(env.ENABLE_CHAT_SCOPE==='true'?' read:chat':''),state,code_challenge:hash(verifier).toString('base64url'),code_challenge_method:'S256'}).toString();
-  return redirect(res,auth.toString(),{'Set-Cookie':'fv_state='+state+'; Max-Age=600; Path=/oauth/callback; Secure; HttpOnly; SameSite=Lax'});
+  const launch=oauthLaunch(auth,state);res.writeHead(200,launch.headers);return res.end(launch.html);
  }
  if(p==='/test/pabbly'&&req.method==='POST'){try{await forward({event_type:'bridge.test',count:1,synthetic:true});lastTest='Passed';log('synthetic_test_forwarded');}catch{lastTest='Failed or not configured';log('synthetic_test_failed');}return redirect(res,'/');}
  return send(res,405,{error:'method_not_allowed'});
